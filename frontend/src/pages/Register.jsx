@@ -1,21 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { GASAN_BARANGAYS, TODA_LIST, getTodasForBarangay } from '../utils/constants';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { 
-  UserPlus, 
-  Eye, 
-  EyeOff, 
-  Loader2, 
-  CheckCircle2, 
-  Check, 
-  X, 
-  ArrowLeft, 
-  User, 
-  Lock, 
-  MapPin, 
-  Building2, 
-  Mail, 
-  AlertCircle,
+import {  UserPlus,  Eye,  EyeOff,  Loader2,  CheckCircle2,  Check,  X,  ArrowLeft,  User,  Lock,  MapPin,  Building2,  Mail,  AlertCircle,
   ChevronDown,
   AlertTriangle,
   Info,
@@ -29,8 +15,8 @@ import LguAdvisoryModal from '../components/common/LguAdvisoryModal';
 import AuthNavbar from '../components/common/AuthNavbar';
 import AuthFooter from '../components/common/AuthFooter';
 import InteractiveLogo from '../components/common/InteractiveLogo';
-import { unwrapGoogleProfile, isValidContact, resilientApiFetch } from '../utils/googleAuthUtils';
-import { sanitizeDualContactInput } from '../utils/contactValidation';
+import { unwrapGoogleProfile, resilientApiFetch } from '../utils/googleAuthUtils';
+import { sanitizeDualContactInput, getContactValidationError } from '../utils/contactValidation';
 import { extractNameTokens } from '../utils/nameMatcher';
 
 const Register = () => {
@@ -38,18 +24,13 @@ const Register = () => {
   const location = useLocation();
   const incomingGoogle = unwrapGoogleProfile(location.state?.googleProfile);
 
-  const [step, setStep] = useState(1); 
-  const [error, setError] = useState('');
+  const [step, setStep] = useState(1);  const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [isDeliveryError, setIsDeliveryError] = useState(false);
   const [success, setSuccess] = useState('');
-  
   const [formData, setFormData] = useState({
-    name: incomingGoogle?.name || '', 
-    address: '', 
-    contact: incomingGoogle?.email || '',
-    password: '', 
-    confirmPassword: '', 
-    todaAssociation: '',
+    name: incomingGoogle?.name || '',    address: '',    contact: incomingGoogle?.email || '',
+    password: '',    confirmPassword: '',    todaAssociation: '',
     bodyNumber: '',
     role: 'operator'
   });
@@ -176,6 +157,20 @@ const Register = () => {
     return getTodasForBarangay(formData.address);
   }, [formData.address]);
 
+  const clearFieldError = (...keys) => {
+    setFieldErrors(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const k of keys) {
+        if (next[k]) {
+          delete next[k];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
   const handleChange = (e) => {
     const { name, value } = e.target;
     if (name === 'name' || name === 'todaAssociation' || name === 'address') {
@@ -183,17 +178,37 @@ const Register = () => {
     }
     if (name === 'address') {
       const validTodas = getTodasForBarangay(value);
-      setFormData(prev => ({ 
-        ...prev, 
-        address: value,
+      setFormData(prev => ({        ...prev,        address: value,
         todaAssociation: validTodas.includes(prev.todaAssociation) ? prev.todaAssociation : ''
       }));
+      clearFieldError('address', 'todaAssociation', 'bodyNumber');
     } else if (name === 'contact') {
       setFormData(prev => ({ ...prev, contact: sanitizeDualContactInput(value) }));
+      clearFieldError('contact');
     } else {
       setFormData(prev => ({ ...prev, [name]: value }));
+      if (name === 'password') {
+        clearFieldError('password', 'confirmPassword');
+      } else if (name === 'name') {
+        clearFieldError('name', 'bodyNumber');
+      } else {
+        clearFieldError(name);
+      }
     }
     if (error) setError('');
+  };
+
+  const scrollToFirstInvalidField = (errorsMap) => {
+    const order = ['name', 'address', 'todaAssociation', 'bodyNumber', 'contact', 'password', 'confirmPassword', 'terms'];
+    const firstKey = order.find((k) => Boolean(errorsMap[k]));
+    if (!firstKey) return;
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-register-field="${firstKey}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (typeof el.focus === 'function') el.focus();
+      }
+    });
   };
 
   const handleSubmitRegisterForm = async (e) => {
@@ -209,56 +224,106 @@ const Register = () => {
     setIsDeliveryError(false);
     setSuccess('');
 
-    if (!formData.name || formData.name.trim().length < 2) {
-      return setError('PLEASE ENTER YOUR FULL LEGAL NAME (AT LEAST 2 CHARACTERS).');
+    const nextFieldErrors = {};
+
+    // 1. Full Name validation
+    const trimmedName = (formData.name || '').trim();
+    if (!trimmedName || trimmedName.length < 2) {
+      nextFieldErrors.name = 'Full legal name is required (at least 2 characters).';
+    } else if (extractNameTokens(trimmedName).length < 2) {
+      nextFieldErrors.name = 'Incomplete name: please enter both your First Name and Surname as listed in the TODA Masterlist.';
     }
 
-    if (extractNameTokens(formData.name).length < 2) {
-      return setError('PLEASE ENTER YOUR COMPLETE LEGAL NAME (FIRST NAME AND SURNAME).');
-    }
-
+    // 2. Barangay validation
     if (!formData.address) {
-      return setError('PLEASE SELECT YOUR BARANGAY IN GASAN.');
+      nextFieldErrors.address = 'Please select your Barangay in Gasan.';
     }
 
+    // 3. TODA Association validation
     if (!formData.todaAssociation || formData.todaAssociation === '' || formData.todaAssociation === 'NON-TODA') {
-      return setError('ACCORDING TO MUNICIPAL ORDINANCE, OPERATORS MUST SELECT AN ACCREDITED TODA.');
+      nextFieldErrors.todaAssociation = 'Please select an accredited TODA Association.';
     }
 
+    // 4. Body Number validation
     if (!formData.bodyNumber || !formData.bodyNumber.trim()) {
-      return setError('MANGYARING ILAGAY ANG INYONG ASSIGNED BODY NUMBER (MULA SA TODA MASTERLIST).');
+      nextFieldErrors.bodyNumber = 'Assigned Body Number from your TODA Masterlist is required.';
     }
 
-    // Pre-check: If client already has unverified roster result, block immediately with LGU Advisory Modal
-    if (todaCheckResult && !todaCheckResult.verified) {
-      setLguAdvisoryModal({
-        isOpen: true,
-        advisory: todaCheckResult.advisory,
-        message: todaCheckResult.message
-      });
-      return setError((todaCheckResult.message || 'REGISTRATION BLOCKED: HINDI NAKATALA SA OPISYAL NA TODA MASTERLIST').toUpperCase());
+    // 5. Live TODA Roster mismatch mapping (pinpoint the exact conflicting field)
+    if (todaCheckResult && todaCheckResult.verified === false) {
+      if (todaCheckResult.status === 'incomplete_name') {
+        nextFieldErrors.name = nextFieldErrors.name || todaCheckResult.message || 'Please enter both your First Name and Surname.';
+      } else if (todaCheckResult.status === 'wrong_body_number') {
+        nextFieldErrors.bodyNumber = todaCheckResult.message || 'Body Number does not match your record in the TODA Masterlist.';
+      } else if (todaCheckResult.status === 'body_number_taken') {
+        nextFieldErrors.name = nextFieldErrors.name || 'Full Name spelling does not match the registered operator for this Body Number.';
+        nextFieldErrors.bodyNumber = 'Body Number is assigned to a different operator name in the TODA Masterlist.';
+      } else if (todaCheckResult.status === 'not_in_roster') {
+        nextFieldErrors.name = nextFieldErrors.name || 'Name and Body Number combination was not found in the official TODA Masterlist.';
+        nextFieldErrors.bodyNumber = 'Not found in the official TODA Masterlist for this name.';
+      } else if (todaCheckResult.status === 'no_roster_on_file') {
+        nextFieldErrors.todaAssociation = todaCheckResult.message || 'No approved TODA masterlist on file for this association yet.';
+      }
     }
 
-    // Validate contact format
-    if (!isValidContact(formData.contact)) {
-      return setError('PLEASE ENTER A VALID EMAIL OR PHONE NUMBER.');
+    // 6. Specific Contact (Email or 11-digit PH Mobile) validation
+    const contactErr = getContactValidationError(formData.contact, { allowEmail: true, optional: false });
+    if (contactErr) {
+      nextFieldErrors.contact = contactErr;
     }
 
-    if (!formData.password || formData.password.length < 8) {
-      return setError('PASSWORD MUST BE AT LEAST 8 CHARACTERS LONG.');
+    // 7. Specific Password validation
+    if (!formData.password) {
+      nextFieldErrors.password = 'Password is required.';
+    } else if (!isPasswordQualified) {
+      const missing = passwordRules.filter((r) => !r.met).map((r) => r.label.toLowerCase());
+      nextFieldErrors.password = `Password is missing: ${missing.join(', ')}.`;
     }
 
-    if (!isPasswordQualified) {
-      return setError('PASSWORD DOES NOT MEET ALL QUALIFICATIONS. PLEASE CHECK THE REQUIREMENTS LIST.');
+    // 8. Confirm Password validation
+    if (!formData.confirmPassword) {
+      nextFieldErrors.confirmPassword = 'Please re-enter your password to confirm.';
+    } else if (formData.password !== formData.confirmPassword) {
+      nextFieldErrors.confirmPassword = 'Confirm password does not match your password.';
     }
 
-    if (formData.password !== formData.confirmPassword) {
-      return setError('PASSWORDS DO NOT MATCH!');
-    }
-
+    // 9. Terms & Privacy Policy
     if (!termsAccepted) {
-      return setError('PLEASE ACCEPT THE TERMS AND PRIVACY POLICY.');
+      nextFieldErrors.terms = 'Please accept the Terms & Privacy Policy to proceed.';
     }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+
+      if (todaCheckResult && todaCheckResult.verified === false && todaCheckResult.advisory && Object.keys(nextFieldErrors).every((k) => ['name', 'bodyNumber', 'todaAssociation'].includes(k))) {
+        setLguAdvisoryModal({
+          isOpen: true,
+          advisory: todaCheckResult.advisory,
+          message: todaCheckResult.message
+        });
+      }
+
+      const fieldLabels = {
+        name: 'Full Name',
+        address: 'Barangay',
+        todaAssociation: 'TODA Association',
+        bodyNumber: 'Assigned Body Number',
+        contact: 'Email / Mobile Number',
+        password: 'Password',
+        confirmPassword: 'Confirm Password',
+        terms: 'Terms & Privacy Policy'
+      };
+      const errorKeys = Object.keys(nextFieldErrors);
+      if (errorKeys.length === 1) {
+        setError(`${fieldLabels[errorKeys[0]]}: ${nextFieldErrors[errorKeys[0]]}`);
+      } else {
+        setError(`Please correct the highlighted fields: ${errorKeys.map((k) => fieldLabels[k]).join(', ')}.`);
+      }
+      scrollToFirstInvalidField(nextFieldErrors);
+      return;
+    }
+
+    setFieldErrors({});
 
     setIsLoading(true);
     const slowTimer = setTimeout(() => setError('YOUR NETWORK SEEMS SLOW. PLEASE WAIT...'), 8000);
@@ -286,17 +351,49 @@ const Register = () => {
       });
       clearTimeout(slowTimer);
       const data = await response.json().catch(() => ({}));
-      if (response.ok) { 
-        setSuccess('OTP CODE SENT SUCCESSFULLY!'); 
-        setResendCooldown(60);
-        setStep(2); 
-      } else if (response.status === 503) {
+      if (response.ok) {        setSuccess('OTP CODE SENT SUCCESSFULLY!');        setResendCooldown(60);
+        setStep(2);      } else if (response.status === 503) {
         setIsDeliveryError(true);
         setError(
           data.message ||
           'Unable to deliver your verification code right now. Please check your email or phone number and try again shortly.'
         );
-      } else { 
+      } else {        const serverFieldErrors = {};
+        if (Array.isArray(data.errors)) {
+          for (const errItem of data.errors) {
+            const rawField = String(errItem?.field || errItem?.path || '').toLowerCase();
+            const msg = errItem?.message || '';
+            if (!msg) continue;
+            if (rawField.includes('name')) serverFieldErrors.name = msg;
+            else if (rawField.includes('address') || rawField.includes('barangay')) serverFieldErrors.address = msg;
+            else if (rawField.includes('toda')) serverFieldErrors.todaAssociation = msg;
+            else if (rawField.includes('body')) serverFieldErrors.bodyNumber = msg;
+            else if (rawField.includes('contact') || rawField.includes('email') || rawField.includes('phone')) serverFieldErrors.contact = msg;
+            else if (rawField.includes('confirm')) serverFieldErrors.confirmPassword = msg;
+            else if (rawField.includes('password')) serverFieldErrors.password = msg;
+          }
+        }
+
+        const rosterStatus = data.rosterStatus || data.status;
+        if (rosterStatus === 'incomplete_name') {
+          serverFieldErrors.name = data.message || 'Please enter both your First Name and Surname.';
+        } else if (rosterStatus === 'wrong_body_number') {
+          serverFieldErrors.bodyNumber = data.message || 'Body Number does not match the TODA Masterlist.';
+        } else if (rosterStatus === 'body_number_taken') {
+          serverFieldErrors.name = 'Full Name spelling does not match the registered operator for this Body Number.';
+          serverFieldErrors.bodyNumber = data.message || 'Body Number conflict in TODA Masterlist.';
+        } else if (rosterStatus === 'not_in_roster') {
+          serverFieldErrors.name = 'Name and Body Number combination is not in the TODA Masterlist.';
+          serverFieldErrors.bodyNumber = 'Not found in the TODA Masterlist.';
+        } else if (String(data.message || '').toLowerCase().includes('already exists') || String(data.message || '').toLowerCase().includes('already registered')) {
+          serverFieldErrors.contact = data.message;
+        }
+
+        if (Object.keys(serverFieldErrors).length > 0) {
+          setFieldErrors(serverFieldErrors);
+          scrollToFirstInvalidField(serverFieldErrors);
+        }
+
         if (response.status === 403 || data.advisory) {
           setLguAdvisoryModal({
             isOpen: true,
@@ -309,14 +406,9 @@ const Register = () => {
           const detailed = data.errors.map(err => err.message).filter(Boolean).join('. ');
           if (detailed) errorMsg = detailed;
         }
-        setError(errorMsg.toUpperCase()); 
-      }
-    } catch { 
-      setError('CANNOT CONNECT TO THE SERVER.'); 
-    } finally { 
-      clearTimeout(slowTimer);
-      setIsLoading(false); 
-    }
+        setError(errorMsg);      }
+    } catch {      setError('CANNOT CONNECT TO THE SERVER.');    } finally {      clearTimeout(slowTimer);
+      setIsLoading(false);    }
   };
 
   const handleResendOTP = async () => {
@@ -381,10 +473,7 @@ const Register = () => {
       const response = await resilientApiFetch('/api/v1/auth/verify-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          contact: cleanContact, 
-          otp: (otpCode || '').trim() 
-        }),
+        body: JSON.stringify({          contact: cleanContact,          otp: (otpCode || '').trim()        }),
       });
       const data = await response.json();
       if (response.ok) {
@@ -402,9 +491,7 @@ const Register = () => {
         }
         setError(errorMsg.toUpperCase());
       }
-    } catch { 
-      setError('CANNOT CONNECT TO THE SERVER.'); 
-    } finally {
+    } catch {      setError('CANNOT CONNECT TO THE SERVER.');    } finally {
       setIsLoading(false);
     }
   };
@@ -444,11 +531,49 @@ const Register = () => {
 
   // Removed unused handleOnboardingSubmit
 
-  const inputClasses = "w-full pl-10 pr-3.5 h-[46px] sm:h-[48px] rounded-lg border border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] text-base sm:text-sm text-[#1F1D1B] dark:text-[#F6F5F3] placeholder-[#6B6761] outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] transition-colors font-medium";
+  const liveNameError = fieldErrors.name || (
+    todaCheckResult?.status === 'incomplete_name'
+      ? (todaCheckResult.message || 'Please enter both your First Name and Surname.')
+      : todaCheckResult?.status === 'body_number_taken'
+        ? 'Full Name spelling does not match the registered operator for this Body Number.'
+        : todaCheckResult?.status === 'not_in_roster'
+          ? 'Name and Body Number combination was not found in the TODA Masterlist.'
+          : ''
+  );
+
+  const liveBodyError = fieldErrors.bodyNumber || (
+    todaCheckResult?.status === 'wrong_body_number'
+      ? (todaCheckResult.message || 'Body Number does not match your official TODA Masterlist record.')
+      : todaCheckResult?.status === 'body_number_taken'
+        ? 'This Body Number is registered under a different operator name.'
+        : todaCheckResult?.status === 'not_in_roster'
+          ? 'Not found in the TODA Masterlist for the entered name.'
+          : ''
+  );
+
+  const liveTodaError = fieldErrors.todaAssociation || (
+    todaCheckResult?.status === 'no_roster_on_file' ? (todaCheckResult.message || '') : ''
+  );
+
+  const getFieldInputClasses = (hasError, extra = '') =>
+    `w-full pl-10 pr-3.5 h-[46px] sm:h-[48px] rounded-lg border text-base sm:text-sm text-[#1F1D1B] dark:text-[#F6F5F3] placeholder-[#6B6761] outline-none focus:outline-none transition-colors font-medium ${
+      hasError
+        ? 'border-[#B91C1C] dark:border-red-500 bg-red-50/40 dark:bg-red-950/20 focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#B91C1C] focus:ring-1 focus:ring-[#B91C1C]'
+        : 'border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B]'
+    } ${extra}`;
+
+  const getFieldSelectClasses = (hasError, hasValue, extra = '') =>
+    `w-full pl-10 pr-9 h-[46px] sm:h-[48px] rounded-lg border text-base sm:text-sm outline-none focus:outline-none transition-colors font-medium appearance-none cursor-pointer ${
+      hasError
+        ? 'border-[#B91C1C] dark:border-red-500 bg-red-50/40 dark:bg-red-950/20 focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#B91C1C] focus:ring-1 focus:ring-[#B91C1C]'
+        : 'border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B]'
+    } ${!hasValue ? 'text-[#6B6761] dark:text-[#A8A29E]' : 'text-[#1F1D1B] dark:text-[#F6F5F3]'} ${extra}`;
+
+  const isTypingPhone = Boolean(formData.contact) && !/[a-zA-Z@]/.test(formData.contact);
+  const typedPhoneDigits = isTypingPhone ? formData.contact.replace(/\D/g, '').length : 0;
 
   return (
     <div className="relative w-full bg-[#F6F5F3] dark:bg-[#14110F] flex flex-col overflow-x-hidden min-h-screen">
-      
       {/* Zero-Lag Lightweight Watermark */}
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
         <div className="absolute top-[15%] left-1/2 -translate-x-1/2 w-[420px] h-[420px] opacity-[0.035] pointer-events-none select-none">
@@ -462,15 +587,10 @@ const Register = () => {
 
         {/* MAIN FULL-WIDTH SPLIT LAYOUT */}
         <main className="flex-1 w-full grid grid-cols-1 md:grid-cols-12 min-h-0 bg-[#F6F5F3] dark:bg-[#14110F]">
-          
           {/* LEFT COLUMN: HERO PHOTO BANNER WITH LIGHTENED MAROON OVERLAY */}
           <div className="md:col-span-5 lg:col-span-5 relative overflow-hidden flex flex-col justify-end p-4 sm:p-6 md:p-10 lg:p-12 h-24 sm:h-28 md:h-auto md:min-h-full md:self-stretch bg-[#3D080D]">
             {/* Background Photo (Tricycle 2 for Register) */}
-            <img 
-              src="/tricycle-register.jpg" 
-              alt="Gasan Tricycle" 
-              className="absolute inset-0 w-full h-full object-cover object-center" 
-            />
+            <img              src="/tricycle-register.jpg"              alt="Gasan Tricycle"              className="absolute inset-0 w-full h-full object-cover object-center"            />
             {/* Velvet Maroon Overlay */}
             <div className="absolute inset-0 bg-gradient-to-t from-[#2A0408]/90 via-[#5E0D14]/70 to-[#3D080D]/75" />
             <div className="absolute inset-0 bg-black/20" />
@@ -513,7 +633,7 @@ const Register = () => {
                       Your form details are saved below — please retry once the delivery service responds.
                     </p>
                   )}
-                  {error.includes('ALREADY EXISTS') && (
+                  {error.toUpperCase().includes('ALREADY EXISTS') && (
                     <Link to="/login" className="inline-block mt-1 font-bold text-[#9E2A2B] dark:text-[#D4AF37] underline tracking-wider">
                       Click here to log in →
                     </Link>
@@ -531,8 +651,7 @@ const Register = () => {
                 <>
                   {/* GOOGLE SIGN UP AT TOP */}
                   <div className="mb-3">
-                    <GoogleAuthButton 
-                      text="Continue with Google"
+                    <GoogleAuthButton                      text="Continue with Google"
                       onSuccess={handleAuthSuccess}
                       onNewUser={(data) => {
                         if (data?.token) {
@@ -552,44 +671,38 @@ const Register = () => {
                     </div>
                   </div>
 
-                  <form onSubmit={handleSubmitRegisterForm} className="space-y-3.5">
+                  <form onSubmit={handleSubmitRegisterForm} noValidate className="space-y-3.5">
                     {/* Full Name */}
                     <div>
                       <label className="block text-[13px] font-semibold text-[#1F1D1B] dark:text-[#EAE7E1] mb-1.5">Full name</label>
                       <div className="relative">
-                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+                        <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${liveNameError ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                           <User size={18} />
                         </div>
-                        <input 
-                          type="text" 
-                          name="name" 
-                          maxLength="50" 
-                          value={formData.name} 
-                          onChange={handleChange} 
-                          autoComplete="name" 
-                          required 
-                          className={inputClasses} 
-                          placeholder="Juan D. Cruz" 
-                        />
+                        <input                          type="text"                          name="name"
+                          data-register-field="name"
+                          aria-invalid={Boolean(liveNameError)}
+                          maxLength="50"                          value={formData.name}                          onChange={handleChange}                          autoComplete="name"                          className={getFieldInputClasses(Boolean(liveNameError))}                          placeholder="Juan D. Cruz"                        />
                       </div>
+                      {liveNameError && (
+                        <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                          <span>{liveNameError}</span>
+                        </p>
+                      )}
                     </div>
-                    
                     {/* Barangay & TODA */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[13px] font-semibold text-[#1F1D1B] dark:text-[#EAE7E1] mb-1.5">Barangay</label>
                         <div className="relative">
-                          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E] z-10">
+                          <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none z-10 ${fieldErrors.address ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                             <MapPin size={18} />
                           </div>
-                          <select 
-                            name="address" 
-                            value={formData.address} 
-                            onChange={handleChange} 
-                            required 
-                            className={`w-full pl-10 pr-9 h-[46px] sm:h-[48px] rounded-lg border border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] text-base sm:text-sm outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] transition-colors font-medium appearance-none cursor-pointer ${
-                              !formData.address ? 'text-[#6B6761] dark:text-[#A8A29E]' : 'text-[#1F1D1B] dark:text-[#F6F5F3]'
-                            }`}
+                          <select                            name="address"
+                            data-register-field="address"
+                            aria-invalid={Boolean(fieldErrors.address)}
+                            value={formData.address}                            onChange={handleChange}                            className={getFieldSelectClasses(Boolean(fieldErrors.address), Boolean(formData.address))}
                           >
                             <option value="" disabled className="text-[#6B6761]">Select Barangay</option>
                             {GASAN_BARANGAYS.map((brgy) => (
@@ -602,22 +715,24 @@ const Register = () => {
                             <ChevronDown size={18} />
                           </div>
                         </div>
+                        {fieldErrors.address && (
+                          <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                            <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                            <span>{fieldErrors.address}</span>
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-[13px] font-semibold text-[#1F1D1B] dark:text-[#EAE7E1] mb-1.5">TODA association</label>
                         <div className="relative">
-                          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E] z-10">
+                          <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none z-10 ${liveTodaError ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                             <Building2 size={18} />
                           </div>
-                          <select 
-                            name="todaAssociation" 
-                            value={formData.todaAssociation} 
-                            onChange={handleChange} 
-                            required 
-                            disabled={!formData.address}
-                            className={`w-full pl-10 pr-9 h-[46px] sm:h-[48px] rounded-lg border border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] text-base sm:text-sm outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] transition-colors font-medium appearance-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                              !formData.todaAssociation ? 'text-[#6B6761] dark:text-[#A8A29E]' : 'text-[#1F1D1B] dark:text-[#F6F5F3]'
-                            }`}
+                          <select                            name="todaAssociation"
+                            data-register-field="todaAssociation"
+                            aria-invalid={Boolean(liveTodaError)}
+                            value={formData.todaAssociation}                            onChange={handleChange}                            disabled={!formData.address}
+                            className={getFieldSelectClasses(Boolean(liveTodaError), Boolean(formData.todaAssociation), 'disabled:opacity-60 disabled:cursor-not-allowed')}
                           >
                             <option value="" disabled className="text-[#6B6761]">
                               {!formData.address ? 'Select Barangay first' : `Select TODA (${availableTodas.length} available)`}
@@ -632,6 +747,12 @@ const Register = () => {
                             <ChevronDown size={18} />
                           </div>
                         </div>
+                        {liveTodaError && (
+                          <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                            <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                            <span>{liveTodaError}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -646,28 +767,30 @@ const Register = () => {
                         </span>
                       </div>
                       <div className="relative">
-                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+                        <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${liveBodyError ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                           <Hash size={18} />
                         </div>
-                        <input 
-                          type="text" 
-                          name="bodyNumber" 
-                          maxLength="20" 
-                          value={formData.bodyNumber} 
-                          onChange={(e) => {
+                        <input                          type="text"                          name="bodyNumber"
+                          data-register-field="bodyNumber"
+                          aria-invalid={Boolean(liveBodyError)}
+                          maxLength="20"                          value={formData.bodyNumber}                          onChange={(e) => {
                             const val = e.target.value.toUpperCase();
                             setTodaCheckResult(null);
                             setFormData(prev => ({ ...prev, bodyNumber: val }));
+                            clearFieldError('bodyNumber', 'name');
                             if (error) setError('');
-                          }} 
-                          required 
-                          className={`${inputClasses} font-mono font-semibold tracking-wide uppercase placeholder:font-sans placeholder:normal-case placeholder:tracking-normal`} 
-                          placeholder="e.g. GAS-001 or 042" 
-                        />
+                          }}                          className={getFieldInputClasses(Boolean(liveBodyError), 'font-mono font-semibold tracking-wide uppercase placeholder:font-sans placeholder:normal-case placeholder:tracking-normal')}                          placeholder="e.g. GAS-001 or 042"                        />
                       </div>
-                      <p className="text-xs text-[#6B6761] dark:text-[#A8A29E] mt-1">
-                        Ipasok ang opisyal na Body Number na nakatalaga sa inyong unit ayon sa TODA Masterlist.
-                      </p>
+                      {liveBodyError ? (
+                        <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                          <span>{liveBodyError}</span>
+                        </p>
+                      ) : (
+                        <p className="text-xs text-[#6B6761] dark:text-[#A8A29E] mt-1">
+                          Ipasok ang opisyal na Body Number na nakatalaga sa inyong unit ayon sa TODA Masterlist.
+                        </p>
+                      )}
                     </div>
 
                     {/* Live TODA Roster Verification & Harang Notice */}
@@ -690,12 +813,29 @@ const Register = () => {
                                   </span>
                                 </div>
                               </div>
+                            ) : todaCheckResult.status === 'incomplete_name' ? (
+                              <div className="flex items-start justify-between gap-2 text-red-900 dark:text-red-200 bg-red-50 dark:bg-red-950/40 p-2.5 rounded-lg border border-red-300 dark:border-red-800">
+                                <div className="flex items-start gap-2">
+                                  <ShieldAlert size={16} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                                  <div>
+                                    <span className="font-bold">Incomplete Full Name: </span>
+                                    <span>{todaCheckResult.message}</span>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setLguAdvisoryModal({ isOpen: true, advisory: todaCheckResult.advisory, message: todaCheckResult.message })}
+                                  className="text-[11px] font-bold text-red-700 dark:text-red-400 underline shrink-0 cursor-pointer"
+                                >
+                                  LGU Advisory →
+                                </button>
+                              </div>
                             ) : todaCheckResult.status === 'wrong_body_number' ? (
                               <div className="flex items-start justify-between gap-2 text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 p-2.5 rounded-lg border border-amber-300 dark:border-amber-800">
                                 <div className="flex items-start gap-2">
                                   <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                                   <div>
-                                    <span className="font-bold">Body Number Mismatch: </span>
+                                    <span className="font-bold">Wrong Body Number: </span>
                                     <span>{todaCheckResult.message}</span>
                                   </div>
                                 </div>
@@ -712,8 +852,8 @@ const Register = () => {
                                 <div className="flex items-start gap-2">
                                   <ShieldAlert size={16} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
                                   <div>
-                                    <span className="font-bold">Body Number Conflict: </span>
-                                    <span>{todaCheckResult.message}</span>
+                                    <span className="font-bold">Name / Body Number Mismatch: </span>
+                                    <span>{todaCheckResult.message} Suriin ang spelling ng inyong Full Name o ang inilagay na Body Number.</span>
                                   </div>
                                 </div>
                                 <button
@@ -773,30 +913,39 @@ const Register = () => {
 
                     {/* Email or Phone Number */}
                     <div>
-                      <label className="block text-[13px] font-semibold text-[#1F1D1B] dark:text-[#EAE7E1] mb-1.5">Email or phone number</label>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="block text-[13px] font-semibold text-[#1F1D1B] dark:text-[#EAE7E1]">Email or phone number</label>
+                        {isTypingPhone && (
+                          <span className={`font-mono text-[11px] font-semibold tabular-nums ${typedPhoneDigits === 11 && formData.contact.startsWith('09') ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
+                            {typedPhoneDigits}/11 digits
+                          </span>
+                        )}
+                      </div>
                       <div className="relative">
-                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+                        <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${fieldErrors.contact ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                           <Mail size={18} />
                         </div>
-                        <input 
-                          type="text" 
-                          name="contact" 
+                        <input                          type="text"                          name="contact"
+                          data-register-field="contact"
+                          aria-invalid={Boolean(fieldErrors.contact)}
                           maxLength={60}
-                          value={formData.contact} 
-                          onChange={handleChange} 
-                          autoComplete="username"
+                          value={formData.contact}                          onChange={handleChange}                          autoComplete="username"
                           inputMode="email"
                           autoCapitalize="none"
                           autoCorrect="off"
                           spellCheck="false"
-                          required 
-                          className={inputClasses} 
-                          placeholder="juan@gmail.com or 09123456789" 
-                        />
+                          className={getFieldInputClasses(Boolean(fieldErrors.contact))}                          placeholder="juan@gmail.com or 09123456789"                        />
                       </div>
-                      <p className="mt-1 text-xs text-[#6B6761] dark:text-[#A8A29E]">
-                        Puwedeng magdagdag ng backup recovery contact mamaya sa Profile Settings.
-                      </p>
+                      {fieldErrors.contact ? (
+                        <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                          <span>{fieldErrors.contact}</span>
+                        </p>
+                      ) : (
+                        <p className="mt-1 text-xs text-[#6B6761] dark:text-[#A8A29E]">
+                          Puwedeng magdagdag ng backup recovery contact mamaya sa Profile Settings.
+                        </p>
+                      )}
                     </div>
 
                     {/* Password & Confirm Password */}
@@ -804,33 +953,31 @@ const Register = () => {
                       <div>
                         <label className="block text-[13px] font-semibold text-[#1F1D1B] dark:text-[#EAE7E1] mb-1.5">Password</label>
                         <div className="relative">
-                          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+                          <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${fieldErrors.password ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                             <Lock size={18} />
                           </div>
-                          <input 
-                            type={showPassword ? "text" : "password"} 
-                            name="password" 
-                            value={formData.password} 
-                            onChange={handleChange} 
-                            onFocus={() => setIsPasswordFocused(true)}
+                          <input                            type={showPassword ? "text" : "password"}                            name="password"
+                            data-register-field="password"
+                            aria-invalid={Boolean(fieldErrors.password)}
+                            value={formData.password}                            onChange={handleChange}                            onFocus={() => setIsPasswordFocused(true)}
                             onBlur={() => {
                               setIsPasswordFocused(false);
                               setPasswordBlurred(true);
                             }}
                             autoComplete="new-password"
-                            required 
-                            className={`${inputClasses} pr-10`} 
-                            placeholder="Enter password" 
-                          />
-                          <button 
-                            type="button" 
-                            onClick={() => setShowPassword(!showPassword)} 
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6B6761] hover:text-[#9E2A2B] dark:text-[#A8A29E] dark:hover:text-[#D4AF37] cursor-pointer"
+                            className={getFieldInputClasses(Boolean(fieldErrors.password), 'pr-10')}                            placeholder="Enter password"                          />
+                          <button                            type="button"                            onClick={() => setShowPassword(!showPassword)}                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6B6761] hover:text-[#9E2A2B] dark:text-[#A8A29E] dark:hover:text-[#D4AF37] cursor-pointer"
                             aria-label={showPassword ? "Hide password" : "Show password"}
                           >
                             {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                           </button>
                         </div>
+                        {fieldErrors.password && (
+                          <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                            <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                            <span>{fieldErrors.password}</span>
+                          </p>
+                        )}
 
                         {/* MOBILE ONLY: Directly below Password field (Only shows when typing) */}
                         <div className="block sm:hidden mt-2">
@@ -875,35 +1022,27 @@ const Register = () => {
                       <div>
                         <label className="block text-[13px] font-semibold text-[#1F1D1B] dark:text-[#EAE7E1] mb-1.5">Confirm password</label>
                         <div className="relative">
-                          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+                          <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${(fieldErrors.confirmPassword || (formData.confirmPassword && formData.password !== formData.confirmPassword)) ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                             <Lock size={18} />
                           </div>
-                          <input 
-                            type={showConfirmPassword ? "text" : "password"} 
-                            name="confirmPassword" 
-                            value={formData.confirmPassword} 
-                            onChange={handleChange} 
-                            autoComplete="new-password"
-                            required 
-                            className={`${inputClasses} pr-10`} 
-                            placeholder="Re-enter password" 
-                          />
-                          <button 
-                            type="button" 
-                            onClick={() => setShowConfirmPassword(!showConfirmPassword)} 
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6B6761] hover:text-[#9E2A2B] dark:text-[#A8A29E] dark:hover:text-[#D4AF37] cursor-pointer"
+                          <input                            type={showConfirmPassword ? "text" : "password"}                            name="confirmPassword"
+                            data-register-field="confirmPassword"
+                            aria-invalid={Boolean(fieldErrors.confirmPassword || (formData.confirmPassword && formData.password !== formData.confirmPassword))}
+                            value={formData.confirmPassword}                            onChange={handleChange}                            autoComplete="new-password"
+                            className={getFieldInputClasses(Boolean(fieldErrors.confirmPassword || (formData.confirmPassword && formData.password !== formData.confirmPassword)), 'pr-10')}                            placeholder="Re-enter password"                          />
+                          <button                            type="button"                            onClick={() => setShowConfirmPassword(!showConfirmPassword)}                            className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6B6761] hover:text-[#9E2A2B] dark:text-[#A8A29E] dark:hover:text-[#D4AF37] cursor-pointer"
                             aria-label={showConfirmPassword ? "Hide password" : "Show password"}
                           >
                             {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                           </button>
                         </div>
 
-                        {/* Password Mismatch Notice */}
-                        {formData.confirmPassword && formData.password !== formData.confirmPassword && (
-                          <div className="flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400 font-semibold mt-1.5">
-                            <AlertCircle size={14} className="shrink-0" />
-                            <span>Hindi magkapareho ang password.</span>
-                          </div>
+                        {/* Password Mismatch / Missing Notice */}
+                        {(fieldErrors.confirmPassword || (formData.confirmPassword && formData.password !== formData.confirmPassword)) && (
+                          <p role="alert" className="flex items-start gap-1.5 text-xs text-[#B91C1C] dark:text-red-400 font-semibold mt-1.5 leading-snug">
+                            <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                            <span>{fieldErrors.confirmPassword || 'Hindi magkapareho ang password.'}</span>
+                          </p>
                         )}
                       </div>
                     </div>
@@ -948,35 +1087,34 @@ const Register = () => {
                     )}
 
                     {/* Terms Checkbox */}
-                    <div className="flex items-center gap-3 min-h-[44px] pt-1">
-                      <input 
-                        type="checkbox" 
-                        id="terms" 
-                        checked={termsAccepted} 
-                        onChange={() => setTermsAccepted(!termsAccepted)} 
-                        className="w-5 h-5 rounded-md accent-[#9E2A2B] cursor-pointer shrink-0"
-                      />
-                      <label htmlFor="terms" className="text-sm text-[#6B6761] dark:text-[#A8A29E] leading-snug cursor-pointer font-medium select-none">
-                        I accept the{' '}
-                        <button 
-                          type="button" 
-                          onClick={(e) => { 
-                            e.preventDefault(); 
-                            e.stopPropagation(); 
-                            setShowTermsModal(true); 
-                          }} 
-                          className="font-bold text-[#9E2A2B] dark:text-[#D4AF37] hover:underline focus:outline-none cursor-pointer"
-                        >
-                          Terms &amp; Privacy Policy
-                        </button>.
-                      </label>
+                    <div>
+                      <div className={`flex items-center gap-3 min-h-[44px] px-2.5 py-1.5 rounded-lg border transition-colors ${fieldErrors.terms ? 'border-[#B91C1C] dark:border-red-500 bg-red-50/40 dark:bg-red-950/20' : 'border-transparent'}`}>
+                        <input                          type="checkbox"                          id="terms"
+                          data-register-field="terms"
+                          checked={termsAccepted}                          onChange={() => {
+                            setTermsAccepted(!termsAccepted);
+                            clearFieldError('terms');
+                            if (error) setError('');
+                          }}                          className="w-5 h-5 rounded-md accent-[#9E2A2B] cursor-pointer shrink-0"
+                        />
+                        <label htmlFor="terms" className="text-sm text-[#6B6761] dark:text-[#A8A29E] leading-snug cursor-pointer font-medium select-none">
+                          I accept the{' '}
+                          <button                            type="button"                            onClick={(e) => {                              e.preventDefault();                              e.stopPropagation();                              setShowTermsModal(true);                            }}                            className="font-bold text-[#9E2A2B] dark:text-[#D4AF37] hover:underline focus:outline-none cursor-pointer"
+                          >
+                            Terms &amp; Privacy Policy
+                          </button>.
+                        </label>
+                      </div>
+                      {fieldErrors.terms && (
+                        <p role="alert" className="mt-1 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                          <span>{fieldErrors.terms}</span>
+                        </p>
+                      )}
                     </div>
-                    
                     {/* Submit CTA */}
                     <div className="pt-2">
-                      <button 
-                        type="submit" 
-                        disabled={isLoading || isCheckingToda}
+                      <button                        type="submit"                        disabled={isLoading || isCheckingToda}
                         className="w-full flex items-center justify-center gap-2 bg-[#9E2A2B] hover:bg-[#7A1B22] text-white py-3 rounded-lg text-base font-bold shadow-sm active:scale-[0.99] transition-all disabled:opacity-50 cursor-pointer min-h-[46px]"
                       >
                         {isLoading ? (
@@ -1016,19 +1154,9 @@ const Register = () => {
                     <label className="block text-sm font-semibold text-[#1F1D1B] dark:text-[#EAE7E1] normal-case mb-2 text-center">
                       Enter 6-digit code
                     </label>
-                    <input 
-                      type="text" 
-                      maxLength="6" 
-                      value={otpCode} 
-                      onChange={(e) => setOtpCode(e.target.value)} 
-                      required 
-                      className="w-full bg-[#F6F5F3] dark:bg-[#14110F] border border-[#E4E1DC] dark:border-[#2E2A27] rounded-lg px-3 py-2.5 text-center text-2xl font-extrabold tabular-nums text-[#1F1D1B] dark:text-[#F6F5F3] tracking-[0.3em] font-mono outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] shadow-inner" 
-                      placeholder="000000" 
-                    />
+                    <input                      type="text"                      maxLength="6"                      value={otpCode}                      onChange={(e) => setOtpCode(e.target.value)}                      required                      className="w-full bg-[#F6F5F3] dark:bg-[#14110F] border border-[#E4E1DC] dark:border-[#2E2A27] rounded-lg px-3 py-2.5 text-center text-2xl font-extrabold tabular-nums text-[#1F1D1B] dark:text-[#F6F5F3] tracking-[0.3em] font-mono outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] shadow-inner"                      placeholder="000000"                    />
                   </div>
-                  <button 
-                    type="submit" 
-                    disabled={isLoading}
+                  <button                    type="submit"                    disabled={isLoading}
                     className="w-full flex items-center justify-center gap-2 bg-[#9E2A2B] hover:bg-[#7A1B22] text-white py-3 rounded-lg text-sm font-bold shadow-sm active:scale-[0.99] transition-all disabled:opacity-50 cursor-pointer min-h-[46px]"
                   >
                     {isLoading ? (
@@ -1044,18 +1172,12 @@ const Register = () => {
                     )}
                   </button>
                   <div className="flex items-center justify-between pt-2">
-                    <button 
-                      type="button" 
-                      onClick={() => handleResendOTP()} 
-                      disabled={resendCooldown > 0 || isLoading}
+                    <button                      type="button"                      onClick={() => handleResendOTP()}                      disabled={resendCooldown > 0 || isLoading}
                       className="text-xs font-bold text-[#9E2A2B] dark:text-[#D4AF37] hover:underline disabled:opacity-50 disabled:no-underline cursor-pointer"
                     >
                       {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend Code'}
                     </button>
-                    <button 
-                      type="button" 
-                      onClick={() => setStep(1)} 
-                      className="text-xs font-bold text-[#6B6761] dark:text-[#A8A29E] hover:text-[#9E2A2B] dark:hover:text-[#D4AF37] transition-colors cursor-pointer"
+                    <button                      type="button"                      onClick={() => setStep(1)}                      className="text-xs font-bold text-[#6B6761] dark:text-[#A8A29E] hover:text-[#9E2A2B] dark:hover:text-[#D4AF37] transition-colors cursor-pointer"
                     >
                       ← Change Info
                     </button>
@@ -1087,8 +1209,7 @@ const Register = () => {
       />
 
       {/* Terms & Privacy Policy Modal */}
-      <TermsPolicyModal 
-        isOpen={showTermsModal}
+      <TermsPolicyModal        isOpen={showTermsModal}
         onClose={() => setShowTermsModal(false)}
         onAccept={() => setTermsAccepted(true)}
         defaultLang="en"

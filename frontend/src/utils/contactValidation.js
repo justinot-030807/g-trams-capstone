@@ -44,3 +44,42 @@ export const sanitizeDualContactInput = (value, maxEmailLength = 60) => {
 
 export const isValidPhMobile = (value) =>
   /^09\d{9}$/.test(String(value ?? '').trim());
+
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/**
+ * Returns a specific, actionable validation error message for Email or 11-digit PH Mobile inputs,
+ * or an empty string when valid.
+ */
+export const getContactValidationError = (
+  value,
+  { allowEmail = true, optional = false } = {}
+) => {
+  const raw = String(value ?? '').trim();
+  if (!raw) {
+    if (optional) return '';
+    return allowEmail
+      ? 'Email address or 11-digit mobile number is required.'
+      : '11-digit mobile number is required.';
+  }
+
+  const looksLikeEmail = allowEmail && /[a-zA-Z@]/.test(raw);
+  if (looksLikeEmail) {
+    if (!SIMPLE_EMAIL_REGEX.test(raw)) {
+      return 'Invalid email address format (e.g., juan@gmail.com).';
+    }
+    return '';
+  }
+
+  const normalized = normalizePhMobile(raw);
+  if (!normalized.startsWith('09')) {
+    return 'Philippine mobile number must start with 09 (e.g., 09123456789).';
+  }
+  if (normalized.length !== 11) {
+    return `Mobile number must be exactly 11 digits (currently ${normalized.length} digit${normalized.length === 1 ? '' : 's'}).`;
+  }
+  if (!isValidPhMobile(normalized)) {
+    return 'Please enter a valid 11-digit Philippine mobile number (e.g., 09123456789).';
+  }
+  return '';
+};

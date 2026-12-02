@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { GASAN_BARANGAYS, TODA_LIST, getTodasForBarangay } from '../utils/constants';
 import { resilientApiFetch } from '../utils/googleAuthUtils';
-import { sanitizeMobileInput, normalizePhMobile, isValidPhMobile } from '../utils/contactValidation';
+import { sanitizeMobileInput, normalizePhMobile, getContactValidationError } from '../utils/contactValidation';
 import { extractNameTokens } from '../utils/nameMatcher';
 import TermsPolicyModal from './common/TermsPolicyModal';
 import LguAdvisoryModal from './common/LguAdvisoryModal';
@@ -20,6 +20,7 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
   const [showTermsModal, setShowTermsModal] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
 
   // Official LGU Advisory Notice Modal (Registration Harang)
   const [lguAdvisoryModal, setLguAdvisoryModal] = useState({
@@ -35,6 +36,7 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
   useEffect(() => {
     if (isOpen && googleProfile) {
       setError('');
+      setFieldErrors({});
       const initialName = (googleProfile.name || googleProfile.fullName || '').trim();
       setEditableName(initialName);
       setPhoneNumber(normalizePhMobile(googleProfile.phoneNumber || googleProfile.phone || ''));
@@ -109,61 +111,104 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
   const email = (googleProfile.email || '').trim().toLowerCase();
   const picture = googleProfile.picture || '';
 
+  const clearFieldError = (...keys) => {
+    setFieldErrors(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const k of keys) {
+        if (next[k]) {
+          delete next[k];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (isLoading || isCheckingToda) return;
     setError('');
 
-    if (!editableName || editableName.trim().length < 2) {
-      setError('PLEASE ENTER YOUR FULL LEGAL NAME (AT LEAST 2 CHARACTERS).');
-      return;
-    }
+    const nextFieldErrors = {};
 
-    if (extractNameTokens(editableName).length < 2) {
-      setError('PLEASE ENTER YOUR COMPLETE LEGAL NAME (FIRST NAME AND SURNAME).');
-      return;
+    const trimmedName = (editableName || '').trim();
+    if (!trimmedName || trimmedName.length < 2) {
+      nextFieldErrors.name = 'Full legal name is required (at least 2 characters).';
+    } else if (extractNameTokens(trimmedName).length < 2) {
+      nextFieldErrors.name = 'Incomplete name: please enter both your First Name and Surname as listed in the TODA Masterlist.';
     }
 
     let formattedPhone = '';
     const trimmedPhone = (phoneNumber || '').trim();
     if (trimmedPhone) {
-      const normalizedPhone = normalizePhMobile(trimmedPhone);
-      if (!isValidPhMobile(normalizedPhone)) {
-        setError('PLEASE ENTER A VALID 11-DIGIT PHILIPPINE MOBILE NUMBER (E.G. 09123456789) OR LEAVE IT BLANK.');
-        return;
+      const phoneErr = getContactValidationError(trimmedPhone, { allowEmail: false, optional: true });
+      if (phoneErr) {
+        nextFieldErrors.phone = phoneErr;
+      } else {
+        formattedPhone = normalizePhMobile(trimmedPhone);
       }
-      formattedPhone = normalizedPhone;
     }
 
     if (!selectedBarangay) {
-      setError('PLEASE SELECT YOUR BARANGAY IN GASAN.');
-      return;
+      nextFieldErrors.address = 'Please select your Barangay in Gasan.';
     }
 
     if (!selectedToda || selectedToda === 'NON-TODA') {
-      setError('ACCORDING TO MUNICIPAL ORDINANCE, OPERATORS MUST SELECT AN ACCREDITED TODA.');
-      return;
+      nextFieldErrors.todaAssociation = 'Please select an accredited TODA Association.';
     }
 
     if (!bodyNumber || !bodyNumber.trim()) {
-      setError('IPASOK ANG INYONG ASSIGNED BODY NUMBER (HAL. GAS-001 O 042).');
-      return;
+      nextFieldErrors.bodyNumber = 'Assigned Body Number from your TODA Masterlist is required.';
     }
 
     if (todaCheckResult && todaCheckResult.verified === false) {
-      setLguAdvisoryModal({
-        isOpen: true,
-        advisory: todaCheckResult.advisory,
-        message: todaCheckResult.message
-      });
-      return;
+      if (todaCheckResult.status === 'incomplete_name') {
+        nextFieldErrors.name = nextFieldErrors.name || todaCheckResult.message || 'Please enter both your First Name and Surname.';
+      } else if (todaCheckResult.status === 'wrong_body_number') {
+        nextFieldErrors.bodyNumber = todaCheckResult.message || 'Body Number does not match your record in the TODA Masterlist.';
+      } else if (todaCheckResult.status === 'body_number_taken') {
+        nextFieldErrors.name = nextFieldErrors.name || 'Full Name spelling does not match the registered operator for this Body Number.';
+        nextFieldErrors.bodyNumber = 'Body Number is assigned to a different operator name in the TODA Masterlist.';
+      } else if (todaCheckResult.status === 'not_in_roster') {
+        nextFieldErrors.name = nextFieldErrors.name || 'Name and Body Number combination was not found in the official TODA Masterlist.';
+        nextFieldErrors.bodyNumber = 'Not found in the official TODA Masterlist for this name.';
+      } else if (todaCheckResult.status === 'no_roster_on_file') {
+        nextFieldErrors.todaAssociation = todaCheckResult.message || 'No approved TODA masterlist on file for this association yet.';
+      }
     }
 
     if (!termsAccepted) {
-      setError('PLEASE ACCEPT THE TERMS & PRIVACY POLICY TO COMPLETE SETUP.');
+      nextFieldErrors.terms = 'Please accept the Terms & Privacy Policy to complete setup.';
+    }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      if (todaCheckResult && todaCheckResult.verified === false && todaCheckResult.advisory && Object.keys(nextFieldErrors).every((k) => ['name', 'bodyNumber', 'todaAssociation'].includes(k))) {
+        setLguAdvisoryModal({
+          isOpen: true,
+          advisory: todaCheckResult.advisory,
+          message: todaCheckResult.message
+        });
+      }
+      const fieldLabels = {
+        name: 'Full Name',
+        phone: 'Mobile Number',
+        address: 'Barangay',
+        todaAssociation: 'TODA Association',
+        bodyNumber: 'Assigned Body Number',
+        terms: 'Terms & Privacy Policy'
+      };
+      const errorKeys = Object.keys(nextFieldErrors);
+      if (errorKeys.length === 1) {
+        setError(`${fieldLabels[errorKeys[0]]}: ${nextFieldErrors[errorKeys[0]]}`);
+      } else {
+        setError(`Please correct the highlighted fields: ${errorKeys.map((k) => fieldLabels[k]).join(', ')}.`);
+      }
       return;
     }
 
+    setFieldErrors({});
     setIsLoading(true);
 
     const payload = {
@@ -232,7 +277,43 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
     }
   };
 
-  const inputClasses = "w-full pl-10 pr-3.5 h-[46px] sm:h-[48px] rounded-lg border border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] text-base sm:text-sm text-[#1F1D1B] dark:text-[#F6F5F3] placeholder-[#6B6761] outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] transition-colors font-medium";
+  const liveNameError = fieldErrors.name || (
+    todaCheckResult?.status === 'incomplete_name'
+      ? (todaCheckResult.message || 'Please enter both your First Name and Surname.')
+      : todaCheckResult?.status === 'body_number_taken'
+        ? 'Full Name spelling does not match the registered operator for this Body Number.'
+        : todaCheckResult?.status === 'not_in_roster'
+          ? 'Name and Body Number combination was not found in the TODA Masterlist.'
+          : ''
+  );
+
+  const liveBodyError = fieldErrors.bodyNumber || (
+    todaCheckResult?.status === 'wrong_body_number'
+      ? (todaCheckResult.message || 'Body Number does not match your official TODA Masterlist record.')
+      : todaCheckResult?.status === 'body_number_taken'
+        ? 'This Body Number is registered under a different operator name.'
+        : todaCheckResult?.status === 'not_in_roster'
+          ? 'Not found in the TODA Masterlist for the entered name.'
+          : ''
+  );
+
+  const liveTodaError = fieldErrors.todaAssociation || (
+    todaCheckResult?.status === 'no_roster_on_file' ? (todaCheckResult.message || '') : ''
+  );
+
+  const getFieldInputClasses = (hasError, extra = '') =>
+    `w-full pl-10 pr-3.5 h-[46px] sm:h-[48px] rounded-lg border text-base sm:text-sm text-[#1F1D1B] dark:text-[#F6F5F3] placeholder-[#6B6761] outline-none focus:outline-none transition-colors font-medium ${
+      hasError
+        ? 'border-[#B91C1C] dark:border-red-500 bg-red-50/40 dark:bg-red-950/20 focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#B91C1C] focus:ring-1 focus:ring-[#B91C1C]'
+        : 'border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B]'
+    } ${extra}`;
+
+  const getFieldSelectClasses = (hasError, hasValue, extra = '') =>
+    `w-full pl-10 pr-9 h-[46px] sm:h-[48px] rounded-lg border text-base sm:text-sm outline-none focus:outline-none transition-colors font-medium appearance-none cursor-pointer ${
+      hasError
+        ? 'border-[#B91C1C] dark:border-red-500 bg-red-50/40 dark:bg-red-950/20 focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#B91C1C] focus:ring-1 focus:ring-[#B91C1C]'
+        : 'border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B]'
+    } ${!hasValue ? 'text-[#6B6761] dark:text-[#A8A29E]' : 'text-[#1F1D1B] dark:text-[#F6F5F3]'} ${extra}`;
 
   return (
     <div 
@@ -280,13 +361,13 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
 
         {/* Error Banner */}
         {error && (
-          <div className="mx-5 mt-2 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-red-600 dark:text-red-400 text-xs font-bold rounded-lg p-2.5 text-center shadow-sm uppercase tracking-wide animate-shake">
+          <div role="alert" className="mx-5 mt-2 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-[#B91C1C] dark:text-red-400 text-xs font-bold rounded-lg p-2.5 text-center shadow-sm animate-shake">
             <p>{error}</p>
           </div>
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+        <form onSubmit={handleSubmit} noValidate className="p-5 space-y-3.5">
           
           {/* Editable Full Name */}
           <div>
@@ -294,24 +375,31 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
               Full name <span className="text-red-500">*</span>
             </label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+              <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${liveNameError ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                 <User size={18} />
               </div>
               <input
                 type="text"
                 name="fullName"
+                aria-invalid={Boolean(liveNameError)}
                 value={editableName}
                 onChange={(e) => {
                   setTodaCheckResult(null);
                   setEditableName(e.target.value);
+                  clearFieldError('name', 'bodyNumber');
                   if (error) setError('');
                 }}
-                required
                 maxLength={50}
-                className={inputClasses}
+                className={getFieldInputClasses(Boolean(liveNameError))}
                 placeholder="Juan D. Cruz"
               />
             </div>
+            {liveNameError && (
+              <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{liveNameError}</span>
+              </p>
+            )}
           </div>
 
           {/* Read-Only Google Email */}
@@ -349,26 +437,35 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
               </span>
             </div>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+              <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${fieldErrors.phone ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                 <Phone size={18} />
               </div>
               <input
                 type="tel"
                 inputMode="numeric"
                 autoComplete="tel"
+                aria-invalid={Boolean(fieldErrors.phone)}
                 value={phoneNumber}
                 onChange={(e) => {
                   setPhoneNumber(sanitizeMobileInput(e.target.value));
+                  clearFieldError('phone');
                   if (error) setError('');
                 }}
                 maxLength={11}
-                className={inputClasses}
+                className={getFieldInputClasses(Boolean(fieldErrors.phone))}
                 placeholder="09123456789 (Optional)"
               />
             </div>
-            <p className="text-[11px] text-[#6B6761] dark:text-[#A8A29E] mt-1">
-              Saved as your emergency contact for official notices. Your verified Google email remains your primary login.
-            </p>
+            {fieldErrors.phone ? (
+              <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{fieldErrors.phone}</span>
+              </p>
+            ) : (
+              <p className="text-[11px] text-[#6B6761] dark:text-[#A8A29E] mt-1">
+                Saved as your emergency contact for official notices. Your verified Google email remains your primary login.
+              </p>
+            )}
           </div>
 
           {/* Barangay Dropdown */}
@@ -377,10 +474,11 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
               Barangay <span className="text-red-500">*</span>
             </label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E] z-10">
+              <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none z-10 ${fieldErrors.address ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                 <MapPin size={18} />
               </div>
               <select
+                aria-invalid={Boolean(fieldErrors.address)}
                 value={selectedBarangay}
                 onChange={(e) => {
                   const newBrgy = e.target.value;
@@ -390,12 +488,10 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
                     setTodaCheckResult(null);
                     setSelectedToda('');
                   }
+                  clearFieldError('address', 'todaAssociation', 'bodyNumber');
                   if (error) setError('');
                 }}
-                required
-                className={`w-full pl-10 pr-9 h-[46px] sm:h-[48px] rounded-lg border border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] text-base sm:text-sm outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] transition-colors font-medium appearance-none cursor-pointer ${
-                  !selectedBarangay ? 'text-[#6B6761] dark:text-[#A8A29E]' : 'text-[#1F1D1B] dark:text-[#F6F5F3]'
-                }`}
+                className={getFieldSelectClasses(Boolean(fieldErrors.address), Boolean(selectedBarangay))}
               >
                 <option value="" disabled className="text-[#6B6761]">Select Barangay</option>
                 {GASAN_BARANGAYS.map((brgy) => (
@@ -408,6 +504,12 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
                 <ChevronDown size={18} />
               </div>
             </div>
+            {fieldErrors.address && (
+              <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{fieldErrors.address}</span>
+              </p>
+            )}
           </div>
 
           {/* TODA Dropdown */}
@@ -416,21 +518,20 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
               TODA association <span className="text-red-500">*</span>
             </label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E] z-10">
+              <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none z-10 ${liveTodaError ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                 <Building2 size={18} />
               </div>
               <select
+                aria-invalid={Boolean(liveTodaError)}
                 value={selectedToda}
                 onChange={(e) => {
                   setTodaCheckResult(null);
                   setSelectedToda(e.target.value);
+                  clearFieldError('todaAssociation', 'bodyNumber');
                   if (error) setError('');
                 }}
-                required
                 disabled={!selectedBarangay}
-                className={`w-full pl-10 pr-9 h-[46px] sm:h-[48px] rounded-lg border border-[#E4E1DC] dark:border-[#2E2A27] bg-[#F6F5F3] dark:bg-[#14110F] text-base sm:text-sm outline-none focus:outline-none focus:bg-white dark:focus:bg-[#1C1917] focus:border-[#9E2A2B] focus:ring-1 focus:ring-[#9E2A2B] transition-colors font-medium appearance-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                  !selectedToda ? 'text-[#6B6761] dark:text-[#A8A29E]' : 'text-[#1F1D1B] dark:text-[#F6F5F3]'
-                }`}
+                className={getFieldSelectClasses(Boolean(liveTodaError), Boolean(selectedToda), 'disabled:opacity-60 disabled:cursor-not-allowed')}
               >
                 <option value="" disabled className="text-[#6B6761]">
                   {!selectedBarangay ? 'Select Barangay first' : `Select TODA (${getTodasForBarangay(selectedBarangay).length} available)`}
@@ -445,6 +546,12 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
                 <ChevronDown size={18} />
               </div>
             </div>
+            {liveTodaError && (
+              <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{liveTodaError}</span>
+              </p>
+            )}
           </div>
 
           {/* Assigned Body Number */}
@@ -453,27 +560,35 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
               Assigned body number <span className="text-red-500">*</span>
             </label>
             <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#6B6761] dark:text-[#A8A29E]">
+              <div className={`absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none ${liveBodyError ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#6B6761] dark:text-[#A8A29E]'}`}>
                 <Hash size={18} />
               </div>
               <input
                 type="text"
                 name="bodyNumber"
+                aria-invalid={Boolean(liveBodyError)}
                 value={bodyNumber}
                 onChange={(e) => {
                   setTodaCheckResult(null);
                   setBodyNumber(e.target.value.toUpperCase());
+                  clearFieldError('bodyNumber', 'name');
                   if (error) setError('');
                 }}
-                required
                 maxLength={20}
-                className={`${inputClasses} font-mono font-semibold tracking-wide uppercase placeholder:font-sans placeholder:normal-case placeholder:tracking-normal`}
+                className={getFieldInputClasses(Boolean(liveBodyError), 'font-mono font-semibold tracking-wide uppercase placeholder:font-sans placeholder:normal-case placeholder:tracking-normal')}
                 placeholder="hal. GAS-001 o 042"
               />
             </div>
-            <p className="text-[11px] text-[#6B6761] dark:text-[#A8A29E] mt-1 font-medium">
-              Ipasok ang opisyal na Body Number na nakatalaga sa inyong unit ayon sa TODA Masterlist.
-            </p>
+            {liveBodyError ? (
+              <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{liveBodyError}</span>
+              </p>
+            ) : (
+              <p className="text-[11px] text-[#6B6761] dark:text-[#A8A29E] mt-1 font-medium">
+                Ipasok ang opisyal na Body Number na nakatalaga sa inyong unit ayon sa TODA Masterlist.
+              </p>
+            )}
           </div>
 
           {/* Live TODA Roster Verification & Harang Notice */}
@@ -496,12 +611,29 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
                         </span>
                       </div>
                     </div>
+                  ) : todaCheckResult.status === 'incomplete_name' ? (
+                    <div className="flex items-start justify-between gap-2 text-red-900 dark:text-red-200 bg-red-50 dark:bg-red-950/40 p-2.5 rounded-lg border border-red-300 dark:border-red-800">
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert size={16} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                        <div>
+                          <span className="font-bold">Incomplete Full Name: </span>
+                          <span>{todaCheckResult.message}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setLguAdvisoryModal({ isOpen: true, advisory: todaCheckResult.advisory, message: todaCheckResult.message })}
+                        className="text-[11px] font-bold text-red-700 dark:text-red-400 underline shrink-0 cursor-pointer"
+                      >
+                        LGU Advisory →
+                      </button>
+                    </div>
                   ) : todaCheckResult.status === 'wrong_body_number' ? (
                     <div className="flex items-start justify-between gap-2 text-amber-900 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 p-2.5 rounded-lg border border-amber-300 dark:border-amber-800">
                       <div className="flex items-start gap-2">
                         <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                         <div>
-                          <span className="font-bold">Body Number Mismatch: </span>
+                          <span className="font-bold">Wrong Body Number: </span>
                           <span>{todaCheckResult.message}</span>
                         </div>
                       </div>
@@ -518,8 +650,8 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
                       <div className="flex items-start gap-2">
                         <ShieldAlert size={16} className="shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
                         <div>
-                          <span className="font-bold">Body Number Conflict: </span>
-                          <span>{todaCheckResult.message}</span>
+                          <span className="font-bold">Name / Body Number Mismatch: </span>
+                          <span>{todaCheckResult.message} Suriin ang spelling ng inyong Full Name o ang inilagay na Body Number.</span>
                         </div>
                       </div>
                       <button
@@ -578,34 +710,43 @@ const GoogleOnboardingModal = ({ isOpen, onClose, googleProfile, onSuccess }) =>
           )}
 
           {/* Terms & Privacy Policy Checkbox */}
-          <div className="flex items-center gap-3 min-h-[44px] pt-1">
-            <input
-              type="checkbox"
-              id="google-onboarding-terms"
-              checked={termsAccepted}
-              onChange={(e) => {
-                setTermsAccepted(e.target.checked);
-                if (error) setError('');
-              }}
-              className="w-5 h-5 rounded-md accent-[#9E2A2B] cursor-pointer shrink-0"
-            />
-            <label
-              htmlFor="google-onboarding-terms"
-              className="text-xs sm:text-sm text-[#6B6761] dark:text-[#A8A29E] leading-snug cursor-pointer font-medium select-none"
-            >
-              I accept the{' '}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setShowTermsModal(true);
+          <div>
+            <div className={`flex items-center gap-3 min-h-[44px] px-2.5 py-1.5 rounded-lg border transition-colors ${fieldErrors.terms ? 'border-[#B91C1C] dark:border-red-500 bg-red-50/40 dark:bg-red-950/20' : 'border-transparent'}`}>
+              <input
+                type="checkbox"
+                id="google-onboarding-terms"
+                checked={termsAccepted}
+                onChange={(e) => {
+                  setTermsAccepted(e.target.checked);
+                  clearFieldError('terms');
+                  if (error) setError('');
                 }}
-                className="font-bold text-[#9E2A2B] dark:text-[#D4AF37] hover:underline cursor-pointer focus:outline-none"
+                className="w-5 h-5 rounded-md accent-[#9E2A2B] cursor-pointer shrink-0"
+              />
+              <label
+                htmlFor="google-onboarding-terms"
+                className="text-xs sm:text-sm text-[#6B6761] dark:text-[#A8A29E] leading-snug cursor-pointer font-medium select-none"
               >
-                Terms &amp; Privacy Policy
-              </button>.
-            </label>
+                I accept the{' '}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setShowTermsModal(true);
+                  }}
+                  className="font-bold text-[#9E2A2B] dark:text-[#D4AF37] hover:underline cursor-pointer focus:outline-none"
+                >
+                  Terms &amp; Privacy Policy
+                </button>.
+              </label>
+            </div>
+            {fieldErrors.terms && (
+              <p role="alert" className="mt-1 flex items-start gap-1.5 text-xs font-semibold text-[#B91C1C] dark:text-red-400 leading-snug">
+                <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                <span>{fieldErrors.terms}</span>
+              </p>
+            )}
           </div>
 
           {/* Action Button */}
