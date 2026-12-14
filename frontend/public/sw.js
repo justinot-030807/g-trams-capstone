@@ -1,6 +1,6 @@
 // G-TRAMS Official Service Worker (PWA)
 // Authenticated API mutations and private document assets are never queued or cached.
-const CACHE_NAME = 'gtrams-cache-v3';
+const CACHE_NAME = 'gtrams-cache-v4';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

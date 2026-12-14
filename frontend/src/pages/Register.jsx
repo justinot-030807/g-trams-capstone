@@ -590,7 +590,11 @@ const Register = () => {
           {/* LEFT COLUMN: HERO PHOTO BANNER WITH LIGHTENED MAROON OVERLAY */}
           <div className="md:col-span-5 lg:col-span-5 relative overflow-hidden flex flex-col justify-end p-4 sm:p-6 md:p-10 lg:p-12 h-24 sm:h-28 md:h-auto md:min-h-full md:self-stretch bg-[#3D080D]">
             {/* Background Photo (Tricycle 2 for Register) */}
-            <img              src="/tricycle-register.jpg"              alt="Gasan Tricycle"              className="absolute inset-0 w-full h-full object-cover object-center"            />
+            <img
+              src="/tricycle-register.jpg?v=2"
+              alt="Gasan Tricycle"
+              className="absolute inset-0 w-full h-full object-cover object-[center_62%]"
+            />
             {/* Velvet Maroon Overlay */}
             <div className="absolute inset-0 bg-gradient-to-t from-[#2A0408]/90 via-[#5E0D14]/70 to-[#3D080D]/75" />
             <div className="absolute inset-0 bg-black/20" />

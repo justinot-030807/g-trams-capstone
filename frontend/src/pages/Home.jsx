@@ -105,10 +105,10 @@ const Home = () => {
         
         {/* SINGLE TRICYCLE BACKGROUND WITH VELVET MAROON OVERLAY */}
         <div className="absolute inset-0 overflow-hidden pointer-events-none">
-          <img 
-            src="/tricycle-home.jpg" 
-            alt="Gasan Tricycle" 
-            className="absolute inset-0 w-full h-full object-cover object-center scale-105" 
+          <img
+            src="/tricycle-home.jpg?v=2"
+            alt="Gasan Tricycle"
+            className="absolute inset-0 w-full h-full object-cover object-[center_58%] scale-105"
           />
           {/* Velvet Maroon Overlay */}
           <div className="absolute inset-0 bg-gradient-to-t from-[#2A0408]/90 via-[#5E0D14]/70 to-[#3D080D]/75" />
